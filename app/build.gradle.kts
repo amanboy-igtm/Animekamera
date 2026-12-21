@@ -7,9 +7,10 @@ android {
     kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
-    val cam = "1.5.0-beta01"
-    for (m in listOf("core", "camera2", "lifecycle", "video", "view", "media3-effect"))
+    val cam = "1.4.2"
+    for (m in listOf("core", "camera2", "lifecycle", "video", "view"))
         implementation("androidx.camera:camera-$m:$cam")
+    implementation("androidx.camera.media3:media3-effect:1.0.0-alpha04")
     implementation("androidx.media3:media3-effect:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
     implementation("androidx.activity:activity-ktx:1.9.3")
