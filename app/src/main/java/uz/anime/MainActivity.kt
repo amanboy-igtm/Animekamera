@@ -1,139 +1,165 @@
 package uz.anime
 
-import android.Manifest
-import android.app.AlertDialog
 import android.content.ContentValues
-import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.view.Gravity
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.*
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.media3.effect.Media3Effect
-import androidx.camera.video.*
-import androidx.camera.view.PreviewView
-import androidx.core.content.ContextCompat
-import java.util.concurrent.Executors
+import androidx.media3.common.MediaItem
+import androidx.media3.effect.FrameDropEffect
+import androidx.media3.transformer.*
+import java.io.File
 
 class MainActivity : ComponentActivity() {
-    private lateinit var preview: PreviewView
-    private lateinit var info: TextView
-    private lateinit var recordButton: Button
-    private lateinit var videoCapture: VideoCapture<Recorder>
-    private lateinit var memory: Memory
-    private var recording: Recording? = null
-    private var sample: Sample? = null
-    private var steady = 0
-    private var asking = false
-    private var lastAsk = 0L
-    private val analysisThread = Executors.newSingleThreadExecutor()
+    private lateinit var statusText: TextView
+    private lateinit var pickButton: Button
+    private lateinit var fpsGroup: RadioGroup
+    private var transformer: Transformer? = null
+    private val handler = Handler(Looper.getMainLooper())
+    private val progressHolder = ProgressHolder()
 
-    private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (granted(Manifest.permission.CAMERA)) startCamera() else info.text = "Kameraga ruxsat kerak"
+    private val pickVideo = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) convertToAnime(uri)
     }
-
-    private fun granted(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        memory = Memory(this)
-        preview = PreviewView(this)
-        info = TextView(this).apply {
-            setTextColor(Color.WHITE); setBackgroundColor(0x99000000.toInt())
-            textSize = 16f; setPadding(32, 80, 32, 24)
+
+        val title = TextView(this).apply {
+            text = "Anime Video Konverter"
+            textSize = 24f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 40)
         }
-        recordButton = Button(this).apply { text = "Yozish"; setOnClickListener { toggleRecording() } }
-        val teach = Button(this).apply { text = "O‘rgatish"; setOnClickListener { ask() } }
-        val bar = LinearLayout(this).apply {
-            gravity = Gravity.CENTER; setPadding(0, 0, 0, 80); addView(recordButton); addView(teach)
+
+        val fpsLabel = TextView(this).apply {
+            text = "Kadr tezligini tanlang (FPS):"
+            textSize = 16f
+            setTextColor(Color.LTGRAY)
+            setPadding(0, 0, 0, 16)
         }
-        val mark = TextView(this).apply { text = "＋"; textSize = 40f; setTextColor(Color.WHITE) }
-        setContentView(FrameLayout(this).apply {
-            addView(preview)
-            addView(mark, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-            addView(info, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-            addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-        })
-        permissions.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
-    }
 
-    private fun startCamera() {
-        val future = ProcessCameraProvider.getInstance(this)
-        val main = ContextCompat.getMainExecutor(this)
-        future.addListener({
-            val view = Preview.Builder().build().also { it.surfaceProvider = preview.surfaceProvider }
-            videoCapture = VideoCapture.withOutput(
-                Recorder.Builder().setQualitySelector(QualitySelector.from(Quality.HD)).build())
-            val analysis = ImageAnalysis.Builder()
-                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888).build()
-            analysis.setAnalyzer(analysisThread) { image ->
-                val s = image.use { describe(it) }
-                runOnUiThread { onSample(s) }
+        fpsGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.HORIZONTAL
+            gravity = Gravity.CENTER
+            listOf(12 to "12 FPS (Klassik)", 15 to "15 FPS (Silliq)", 18 to "18 FPS (Tez)").forEachIndexed { idx, (fps, label) ->
+                addView(RadioButton(this@MainActivity).apply {
+                    id = fps
+                    text = label
+                    setTextColor(Color.WHITE)
+                    isChecked = (fps == 15)
+                    setPadding(12, 8, 24, 8)
+                })
             }
-            // Bitta effekt ham ekranga, ham yozilayotgan videoga qo'llanadi
-            val effect = Media3Effect(this, CameraEffect.PREVIEW or CameraEffect.VIDEO_CAPTURE, main) {
-                info.text = "Effekt xatosi: ${it.message}"
+        }
+
+        pickButton = Button(this).apply {
+            text = "Galereyadan video tanlash"
+            textSize = 18f
+            setPadding(48, 32, 48, 32)
+            setOnClickListener { pickVideo.launch("video/*") }
+        }
+
+        statusText = TextView(this).apply {
+            text = "Tayyor. Galereyadan istalgan videoni tanlang."
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(32, 48, 32, 0)
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setBackgroundColor(0xFF121212.toInt())
+            setPadding(48, 48, 48, 48)
+            addView(title)
+            addView(fpsLabel)
+            addView(fpsGroup)
+            addView(Space(this@MainActivity).apply { minimumHeight = 48 })
+            addView(pickButton)
+            addView(statusText)
+        }
+        setContentView(root)
+    }
+
+    private fun convertToAnime(inputUri: Uri) {
+        val targetFps = fpsGroup.checkedRadioButtonId.takeIf { it > 0 }?.toFloat() ?: 15f
+        val tempFile = File(cacheDir, "anime_temp_${System.currentTimeMillis()}.mp4")
+
+        pickButton.isEnabled = false
+        statusText.text = "Tayyorlanmoqda (0%)..."
+
+        val effects = listOf(
+            FrameDropEffect.createDefaultFrameDropEffect(targetFps),
+            AnimeEffect()
+        )
+        val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(inputUri))
+            .setEffects(Effects(emptyList(), effects))
+            .build()
+
+        transformer = Transformer.Builder(this)
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    handler.removeCallbacksAndMessages(null)
+                    saveToGallery(tempFile)
+                    pickButton.isEnabled = true
+                }
+
+                override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                    handler.removeCallbacksAndMessages(null)
+                    tempFile.delete()
+                    pickButton.isEnabled = true
+                    statusText.text = "Xatolik yuz berdi: ${exportException.message}"
+                }
+            })
+            .build()
+
+        transformer?.start(editedMediaItem, tempFile.absolutePath)
+        trackProgress()
+    }
+
+    private fun trackProgress() {
+        handler.postDelayed(object : Runnable {
+            override fun run() {
+                val state = transformer?.getProgress(progressHolder)
+                if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    statusText.text = "Anime uslubiga o‘tkazilmoqda: ${progressHolder.progress}%\nIltimos, ilovadan chiqmang..."
+                }
+                if (!pickButton.isEnabled) handler.postDelayed(this, 500)
             }
-            effect.setEffects(listOf(AnimeEffect()))
-            val group = UseCaseGroup.Builder().addUseCase(view).addUseCase(videoCapture)
-                .addUseCase(analysis).addEffect(effect).build()
-            future.get().unbindAll()
-            future.get().bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
-        }, main)
+        }, 500)
     }
 
-    private fun onSample(s: Sample) {
-        steady = if (sample?.let { distance(it.features, s.features) < 0.12f } == true) steady + 1 else 0
-        sample = s
-        val name = memory.find(s)
-        val light = when { s.light < 0.3f -> "soya / qorong‘i"; s.light > 0.65f -> "juda yorug‘"; else -> "o‘rtacha" }
-        info.text = "Ko‘ryapman: ${name ?: "notanish"}\nYorug‘lik: $light"
-        // Notanish narsa ~3 soniya qimirlamasa, o'zi so'raydi
-        if (name == null && steady > 90 && recording == null &&
-            System.currentTimeMillis() - lastAsk > 20000) ask()
-    }
-
-    private fun ask() {
-        val s = sample ?: return
-        if (asking) return
-        asking = true
-        val input = EditText(this).apply { hint = "Masalan: yuz, soch, daraxt" }
-        AlertDialog.Builder(this).setTitle("Bu nima?").setView(input)
-            .setPositiveButton("Eslab qol") { _, _ ->
-                val name = input.text.toString().trim()
-                if (name.isNotEmpty()) memory.learn(name, s)
-            }
-            .setNegativeButton("Bekor", null)
-            .setOnDismissListener { asking = false; lastAsk = System.currentTimeMillis() }
-            .show()
-    }
-
-    private fun toggleRecording() {
-        recording?.let { it.stop(); recording = null; return }
-        if (!::videoCapture.isInitialized) return
+    private fun saveToGallery(tempFile: File) {
         val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "anime_${System.currentTimeMillis()}")
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "anime_${System.currentTimeMillis()}.mp4")
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
             put(MediaStore.MediaColumns.RELATIVE_PATH, "Movies/AnimeKamera")
         }
-        val output = MediaStoreOutputOptions.Builder(contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
-            .setContentValues(values).build()
-        var pending = videoCapture.output.prepareRecording(this, output)
-        if (granted(Manifest.permission.RECORD_AUDIO)) pending = pending.withAudioEnabled()
-        recording = pending.start(ContextCompat.getMainExecutor(this)) { event ->
-            if (event is VideoRecordEvent.Start) recordButton.text = "To‘xtatish"
-            if (event is VideoRecordEvent.Finalize) {
-                recording = null
-                recordButton.text = "Yozish"
-                Toast.makeText(this, if (event.hasError()) "Yozishda xato" else "Video saqlandi",
-                    Toast.LENGTH_SHORT).show()
+        val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri != null) {
+            contentResolver.openOutputStream(uri)?.use { out ->
+                tempFile.inputStream().use { input -> input.copyTo(out) }
             }
+            tempFile.delete()
+            statusText.text = "✅ Tayyor! Video galereyaga saqlandi:\nMovies / AnimeKamera"
+            Toast.makeText(this, "Video saqlandi!", Toast.LENGTH_LONG).show()
+        } else {
+            statusText.text = "Faylni saqlashda xatolik."
         }
     }
 
-    override fun onDestroy() { super.onDestroy(); analysisThread.shutdown() }
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
+        transformer?.cancel()
+    }
 }
