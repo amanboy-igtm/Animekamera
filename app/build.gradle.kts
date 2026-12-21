@@ -8,7 +8,7 @@ android {
 }
 dependencies {
     val cam = "1.4.2"
-    for (m in listOf("core", "camera2", "lifecycle", "video", "view", "media3-effect"))
+    for (m in listOf("core", "camera2", "lifecycle", "video", "view"))
         implementation("androidx.camera:camera-$m:$cam")
     implementation("androidx.media3:media3-effect:1.5.0")
     implementation("androidx.media3:media3-common:1.5.0")
