@@ -28,7 +28,6 @@ varying vec2 vUv;
 vec3 tex(vec2 o) { return texture2D(uTex, vUv + o * uPx).rgb; }
 float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
-// 4x4 Kuwahara: shoshilmasdan, yuz va fonlarni toza 2D bo'yoqqa aylantiradi
 void quadrant(vec2 dir, inout vec3 total, inout float weight) {
   vec3 m = vec3(0.0);
   float sq = 0.0;
@@ -44,7 +43,7 @@ void quadrant(vec2 dir, inout vec3 total, inout float weight) {
   weight += w;
 }
 
-float soft(vec2 o) { return 0.5 * (lum(tex(o + vec2(0.35))) + lum(tex(o - vec2(0.35)))); }
+float soft(vec2 o) { return 0.5 * (lum(tex(o + vec2(0.45))) + lum(tex(o - vec2(0.45)))); }
 
 vec2 sobel(vec2 o, float s) {
   float a = soft(o + vec2(-s,-s)), b = soft(o + vec2(0.0,-s)), c = soft(o + vec2(s,-s));
@@ -82,19 +81,19 @@ void main() {
     glow += c * smoothstep(0.68, 0.95, l0);
   }
 
-  // 2 darajali kontur (katta predmetlar qalinroq, kichiklari ingichka, maydalari chiziqsiz)
-  vec2 grad = sobel(vec2(0.0), 1.0);
+  // Piksel darajasiga mos +30% qalinlashtirilgan 2 darajali kontur
+  vec2 grad = sobel(vec2(0.0), 1.3);
   float edge = length(grad);
   vec2 n = grad / max(edge, 0.001);
-  float peak = step(max(length(sobel(n, 1.0)), length(sobel(-n, 1.0))) * 0.92, edge);
-  float coarse = length(sobel(vec2(0.0), 2.8));
+  float peak = step(max(length(sobel(n, 1.3)), length(sobel(-n, 1.3))) * 0.88, edge);
+  float coarse = length(sobel(vec2(0.0), 3.4));
   float clutter = smoothstep(4.0, 6.0, busy);
 
-  float strong = smoothstep(0.46 + 0.30 * clutter, 0.66 + 0.30 * clutter, edge)
-               * smoothstep(0.28, 0.48, coarse);
-  float medium = smoothstep(0.28, 0.40, edge) * smoothstep(0.20, 0.34, coarse)
+  float strong = smoothstep(0.42 + 0.28 * clutter, 0.62 + 0.28 * clutter, edge)
+               * smoothstep(0.25, 0.45, coarse);
+  float medium = smoothstep(0.25, 0.37, edge) * smoothstep(0.18, 0.32, coarse)
                * peak * (1.0 - clutter);
-  float line = max(strong, medium * 0.85);
+  float line = clamp(max(strong, medium * 0.92) * 1.15, 0.0, 1.0);
 
   // Qat'iy 5 pog'onali Cel-shading
   float l = mix(lum(col), wide, 0.3);
@@ -107,7 +106,7 @@ void main() {
   vec3 bloom = clamp(glow / 8.0 * 0.35, 0.0, 1.0);
   col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * (1.0 - bloom);
 
-  gl_FragColor = vec4(mix(col, vec3(0.13, 0.07, 0.06), line), 1.0);
+  gl_FragColor = vec4(mix(col, vec3(0.12, 0.06, 0.05), line), 1.0);
 }
 """
 
