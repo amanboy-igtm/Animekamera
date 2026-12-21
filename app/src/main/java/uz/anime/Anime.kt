@@ -28,23 +28,22 @@ varying vec2 vUv;
 vec3 tex(vec2 o) { return texture2D(uTex, vUv + o * uPx).rgb; }
 float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
-// Kuwahara: bir xilroq sohaning o'rtacha rangi ko'proq og'irlik oladi
+// 4x4 Kuwahara: shoshilmasdan, yuz va fonlarni toza 2D bo'yoqqa aylantiradi
 void quadrant(vec2 dir, inout vec3 total, inout float weight) {
   vec3 m = vec3(0.0);
   float sq = 0.0;
-  for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
-    vec3 c = tex(vec2(float(i), float(j)) * dir * 2.0);
+  for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) {
+    vec3 c = tex(vec2(float(i), float(j)) * dir * 1.6);
     m += c;
     sq += lum(c) * lum(c);
   }
-  m /= 9.0;
-  float v = max(sq / 9.0 - lum(m) * lum(m), 0.0);
-  float w = pow(1.0 / (1.0 + v * 250.0), 4.0) + 0.0001;
+  m /= 16.0;
+  float v = max(sq / 16.0 - lum(m) * lum(m), 0.0);
+  float w = pow(1.0 / (1.0 + v * 300.0), 4.0) + 0.0001;
   total += m * w;
   weight += w;
 }
 
-// Chiziq uchun yengil tozalangan yorug'lik (faqat konturga ta'sir qiladi)
 float soft(vec2 o) { return 0.5 * (lum(tex(o + vec2(0.35))) + lum(tex(o - vec2(0.35)))); }
 
 vec2 sobel(vec2 o, float s) {
@@ -55,7 +54,6 @@ vec2 sobel(vec2 o, float s) {
 }
 
 void main() {
-  // 1. Ranglar (2-versiyadagidek)
   vec3 total = vec3(0.0);
   float weight = 0.0;
   quadrant(vec2(-1.0, -1.0), total, weight);
@@ -84,24 +82,21 @@ void main() {
     glow += c * smoothstep(0.68, 0.95, l0);
   }
 
-  // 2. Kontur
-  vec2 grad = sobel(vec2(0.0), 0.9);
+  // 2 darajali kontur (katta predmetlar qalinroq, kichiklari ingichka, maydalari chiziqsiz)
+  vec2 grad = sobel(vec2(0.0), 1.0);
   float edge = length(grad);
   vec2 n = grad / max(edge, 0.001);
-  float peak = step(max(length(sobel(n, 0.9)), length(sobel(-n, 0.9))) * 0.92, edge);
-  // Keng ko'lamda ham ko'rinadigan chegara = haqiqiy shakl, teshikcha emas
-  float coarse = length(sobel(vec2(0.0), 2.5));
+  float peak = step(max(length(sobel(n, 1.0)), length(sobel(-n, 1.0))) * 0.92, edge);
+  float coarse = length(sobel(vec2(0.0), 2.8));
   float clutter = smoothstep(4.0, 6.0, busy);
 
-  // Kuchli: ~1.8 px
-  float strong = smoothstep(0.50 + 0.30 * clutter, 0.70 + 0.30 * clutter, edge)
-               * smoothstep(0.30, 0.50, coarse);
-  // O'rta: ~1 px (faqat chegara cho'qqisi)
-  float medium = smoothstep(0.30, 0.42, edge) * smoothstep(0.22, 0.36, coarse)
+  float strong = smoothstep(0.46 + 0.30 * clutter, 0.66 + 0.30 * clutter, edge)
+               * smoothstep(0.28, 0.48, coarse);
+  float medium = smoothstep(0.28, 0.40, edge) * smoothstep(0.20, 0.34, coarse)
                * peak * (1.0 - clutter);
   float line = max(strong, medium * 0.85);
 
-  // 3. Qat'iy cel-shading: 5 ta aniq yorug'lik darajasi, o'tishsiz
+  // Qat'iy 5 pog'onali Cel-shading
   float l = mix(lum(col), wide, 0.3);
   float band = 0.18 + 0.18 * floor(clamp(l, 0.0, 0.999) * 5.0);
   float y = lum(col);
@@ -112,7 +107,6 @@ void main() {
   vec3 bloom = clamp(glow / 8.0 * 0.35, 0.0, 1.0);
   col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * (1.0 - bloom);
 
-  // To'q jigarrang siyoh
   gl_FragColor = vec4(mix(col, vec3(0.13, 0.07, 0.06), line), 1.0);
 }
 """
