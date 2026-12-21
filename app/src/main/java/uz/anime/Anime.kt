@@ -85,30 +85,29 @@ void main() {
   }
 
   // 2. Kontur
-  vec2 grad = sobel(vec2(0.0), 0.75);
+  vec2 grad = sobel(vec2(0.0), 0.9);
   float edge = length(grad);
-  vec2 n = grad / max(edge, 0.001) * 0.8;
-  float peak = step(max(length(sobel(n, 0.75)), length(sobel(-n, 0.75))) * 0.98, edge);
+  vec2 n = grad / max(edge, 0.001);
+  float peak = step(max(length(sobel(n, 0.9)), length(sobel(-n, 0.9))) * 0.92, edge);
   // Keng ko'lamda ham ko'rinadigan chegara = haqiqiy shakl, teshikcha emas
   float coarse = length(sobel(vec2(0.0), 2.5));
   float clutter = smoothstep(4.0, 6.0, busy);
 
-  // Kuchli: ~1.5 px
+  // Kuchli: ~1.8 px
   float strong = smoothstep(0.50 + 0.30 * clutter, 0.70 + 0.30 * clutter, edge)
                * smoothstep(0.30, 0.50, coarse);
-  // O'rta: ~0.8 px (faqat chegara cho'qqisi)
+  // O'rta: ~1 px (faqat chegara cho'qqisi)
   float medium = smoothstep(0.30, 0.42, edge) * smoothstep(0.22, 0.36, coarse)
                * peak * (1.0 - clutter);
-  float line = max(strong * 0.95, medium * 0.7);
+  float line = max(strong, medium * 0.85);
 
-  // 3. 4 pog'onali cel-shading (2-versiyadagidek)
+  // 3. Qat'iy cel-shading: 5 ta aniq yorug'lik darajasi, o'tishsiz
   float l = mix(lum(col), wide, 0.3);
-  float band = 0.22;
-  band = mix(band, 0.42, smoothstep(0.20, 0.25, l));
-  band = mix(band, 0.63, smoothstep(0.43, 0.48, l));
-  band = mix(band, 0.84, smoothstep(0.68, 0.73, l));
-  col *= clamp(band / max(lum(col), 0.08), 0.6, 1.7);
-  col = mix(vec3(lum(col)), col, 1.25);
+  float band = 0.18 + 0.18 * floor(clamp(l, 0.0, 0.999) * 5.0);
+  float y = lum(col);
+  vec3 chroma = (col - vec3(y)) * clamp(band / max(y, 0.08), 0.6, 1.7) * 1.25;
+  chroma = floor(chroma * 12.0 + 0.5) / 12.0;
+  col = vec3(band) + chroma;
 
   vec3 bloom = clamp(glow / 8.0 * 0.35, 0.0, 1.0);
   col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * (1.0 - bloom);
