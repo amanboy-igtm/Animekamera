@@ -15,146 +15,166 @@ varying vec2 vUv;
 void main() { gl_Position = aFramePosition; vUv = aFramePosition.xy * 0.5 + 0.5; }
 """
 
-private const val FRAGMENT = """
+private const val HEADER = """
 #ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
 uniform sampler2D uTex;
-uniform vec2 uPx;
 varying vec2 vUv;
-
-vec3 tex(vec2 o) { return texture2D(uTex, vUv + o * uPx).rgb; }
 float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+"""
 
-// Kuwahara: bir xilroq sohaning o'rtacha rangi ko'proq og'irlik oladi
-void quadrant(vec2 dir, inout vec3 total, inout float weight) {
-  vec3 m = vec3(0.0);
-  float sq = 0.0;
-  for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
-    vec3 c = tex(vec2(float(i), float(j)) * dir * 2.0);
-    m += c;
-    sq += lum(c) * lum(c);
+// Ajratiladigan bilateral filtr: avval gorizontal, keyin vertikal
+private const val SMOOTH = HEADER + """
+uniform vec2 uDir;
+void main() {
+  vec3 c = texture2D(uTex, vUv).rgb;
+  vec3 sum = c;
+  float total = 1.0;
+  for (int i = -5; i <= 5; i++) {
+    if (i == 0) continue;
+    vec3 s = texture2D(uTex, vUv + uDir * float(i)).rgb;
+    vec3 d = s - c;
+    float w = exp(-float(i * i) / 18.0 - dot(d, d) / 0.06);
+    sum += s * w;
+    total += w;
   }
-  m /= 9.0;
-  float v = max(sq / 9.0 - lum(m) * lum(m), 0.0);
-  float w = pow(1.0 / (1.0 + v * 250.0), 4.0) + 0.0001;
-  total += m * w;
-  weight += w;
+  gl_FragColor = vec4(sum / total, 1.0);
+}
+"""
+
+// Silliqlangan tasvirda chiziqlar va ranglar
+private const val DRAW = HEADER + """
+uniform vec2 uPx;
+vec3 tex(vec2 o) { return texture2D(uTex, vUv + o * uPx).rgb; }
+float l(vec2 o) { return lum(tex(o)); }
+vec2 sobel(vec2 o) {
+  float a = l(o + vec2(-1.,-1.)), b = l(o + vec2(0.,-1.)), c = l(o + vec2(1.,-1.));
+  float d = l(o + vec2(-1.,0.)), e = l(o + vec2(1.,0.));
+  float f = l(o + vec2(-1.,1.)), g = l(o + vec2(0.,1.)), h = l(o + vec2(1.,1.));
+  return vec2(c + 2.0*e + h - a - 2.0*d - f, f + 2.0*g + h - a - 2.0*b - c);
 }
 
 void main() {
-  // 1. Silliqlash (Kuwahara)
-  vec3 total = vec3(0.0);
-  float weight = 0.0;
-  quadrant(vec2(-1.0, -1.0), total, weight);
-  quadrant(vec2( 1.0, -1.0), total, weight);
-  quadrant(vec2(-1.0,  1.0), total, weight);
-  quadrant(vec2( 1.0,  1.0), total, weight);
-  vec3 col = total / weight;
+  vec3 col = tex(vec2(0.0));
+  vec2 grad = sobel(vec2(0.0));
+  float edge = length(grad);
+  vec2 n = grad / max(edge, 0.001);
+  // Ingichka chiziq uchun faqat chegaraning eng baland nuqtasi
+  float peak = step(max(length(sobel(n)), length(sobel(-n))) * 0.98, edge);
 
-  // 2. Kontur: 5x5 nuqtada yorug'lik, ichki 3x3 da Sobel, maksimumi = dilation
-  float g[25];
-  for (int y = 0; y < 5; y++) for (int x = 0; x < 5; x++)
-    g[y * 5 + x] = lum(tex(vec2(float(x - 2), float(y - 2)) * 1.5 + 0.5));
-  float edge = 0.0;
-  for (int y = 1; y < 4; y++) for (int x = 1; x < 4; x++) {
-    int i = y * 5 + x;
-    float gx = g[i-4] + 2.0*g[i+1] + g[i+6] - g[i-6] - 2.0*g[i-1] - g[i+4];
-    float gy = g[i+4] + 2.0*g[i+5] + g[i+6] - g[i-6] - 2.0*g[i-5] - g[i-4];
-    edge = max(edge, length(vec2(gx, gy)));
-  }
-
-  // Atrofdagi detal zichligi va bloom
+  // Atrofda detal ko'p bo'lsa (gilam, ko'rpa), chiziqlar bostiriladi
   float busy = 0.0;
   vec3 glow = vec3(0.0);
   for (int i = 0; i < 8; i++) {
     float a = float(i) * 0.7854;
-    vec2 p = vec2(cos(a), sin(a)) * 12.0;
-    vec3 c = tex(p);
-    float l0 = lum(c);
-    float diff = abs(l0 - lum(tex(p + vec2(3.0, 0.0))))
-               + abs(l0 - lum(tex(p + vec2(0.0, 3.0))));
-    busy += smoothstep(0.07, 0.14, diff);
-    glow += c * smoothstep(0.66, 0.95, l0);
+    vec2 p = vec2(cos(a), sin(a)) * 11.0;
+    vec3 s = tex(p);
+    float diff = abs(lum(s) - l(p + vec2(4.0, 0.0))) + abs(lum(s) - l(p + vec2(0.0, 4.0)));
+    busy += smoothstep(0.06, 0.12, diff);
+    glow += s * smoothstep(0.72, 0.96, lum(s));
   }
+  float clutter = smoothstep(3.0, 6.0, busy);
 
-  // Kadr chekkasi va tekis yuzalar = "orqa fon"
-  float periph = smoothstep(0.32, 0.68, distance(vUv, vec2(0.5)));
-  float flatArea = (1.0 - smoothstep(0.5, 2.5, busy)) * (1.0 - smoothstep(0.25, 0.55, edge));
+  // Katta shakllar: ~2 px to'q chiziq. O'rta: 1 px, 35% shaffof
+  float strong = smoothstep(0.55 + 0.35 * clutter, 0.80 + 0.35 * clutter, edge);
+  float medium = smoothstep(0.28, 0.42, edge) * peak * (1.0 - clutter);
+  float line = max(strong * 0.92, medium * 0.35);
 
-  // Faqat kuchli chegaralar; chekkada va zich teksturada talab yuqoriroq
-  float thr = 0.46 + 0.22 * periph + 0.25 * smoothstep(4.0, 7.0, busy);
-  float line = smoothstep(thr, thr + 0.22, edge);
+  // Yumshoq cel-shading
+  float y = lum(col);
+  float band = 0.28;
+  band = mix(band, 0.48, smoothstep(0.20, 0.30, y));
+  band = mix(band, 0.68, smoothstep(0.42, 0.52, y));
+  band = mix(band, 0.86, smoothstep(0.66, 0.76, y));
+  col *= clamp(mix(y, band, 0.7) / max(y, 0.08), 0.8, 1.3);
+  col = mix(vec3(lum(col)), col, 1.08);
 
-  // 3. Akvarelga o'xshash yumshoq xiralik (konturga tegmaydi)
-  float soft = max(flatArea * 0.75, periph) * (1.0 - line);
-  if (soft > 0.01) {
-    vec3 blur = col;
-    for (int i = 0; i < 16; i++) {
-      float a = float(i) * 2.39996;
-      float r = sqrt((float(i) + 0.5) / 16.0) * 9.0;
-      blur += tex(vec2(cos(a), sin(a)) * r);
-    }
-    col = mix(col, blur / 17.0, soft);
-  }
+  // Me'yorida salqin soya, iliq yorug'lik
+  float shade = 1.0 - smoothstep(0.25, 0.60, y);
+  col = mix(col, col * vec3(0.92, 0.91, 1.08) + vec3(0.008, 0.004, 0.030), shade);
+  col *= mix(vec3(1.0), vec3(1.04, 1.01, 0.97), smoothstep(0.55, 0.85, y));
+  col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * (1.0 - glow / 8.0 * 0.22);
 
-  // 4. Yumshoq cel-shading
-  float l = lum(col);
-  float band = 0.30;
-  band = mix(band, 0.48, smoothstep(0.21, 0.27, l));
-  band = mix(band, 0.68, smoothstep(0.43, 0.49, l));
-  band = mix(band, 0.87, smoothstep(0.67, 0.73, l));
-  bool skin = col.r > col.g && col.g > col.b && col.r - col.b > 0.08 && col.r - col.b < 0.45;
-  col *= clamp(band / max(l, 0.08), 0.7, 1.6);
-  col = mix(vec3(lum(col)), col, 1.3);
-
-  // Salqin ko'k-binafsha soya, iliq yorug'lik
-  float shade = 1.0 - smoothstep(0.30, 0.65, l);
-  vec3 cool = col * vec3(0.84, 0.82, 1.16) + vec3(0.025, 0.015, 0.075);
-  col = mix(col, cool, shade * (skin ? 0.45 : 0.9));
-  float lit = smoothstep(0.48, 0.80, l);
-  col = mix(col, col * vec3(1.08, 1.02, 0.93) + 0.025, lit);
-  if (skin) col = mix(col, col * vec3(1.07, 1.0, 0.97) + 0.02, 0.7);
-
-  // Yengil bloom
-  vec3 bloom = clamp(glow / 8.0 * vec3(0.40, 0.37, 0.34), 0.0, 1.0);
-  col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * (1.0 - bloom);
-
-  gl_FragColor = vec4(mix(col, vec3(0.07, 0.045, 0.10), line * 0.95), 1.0);
+  gl_FragColor = vec4(mix(col, vec3(0.09, 0.06, 0.12), line), 1.0);
 }
 """
 
 class AnimeEffect : GlEffect {
     override fun toGlShaderProgram(context: Context, useHdr: Boolean) = object : BaseGlShaderProgram(useHdr, 1) {
-        private val program = GlProgram(VERTEX, FRAGMENT).apply {
+        private val smooth = program(SMOOTH)
+        private val draw = program(DRAW)
+        private val tex = IntArray(2)
+        private val fbo = IntArray(2)
+        private var width = 0
+        private var height = 0
+        private var step = 1f
+
+        private fun program(fragment: String) = GlProgram(VERTEX, fragment).apply {
             setBufferAttribute("aFramePosition", GlUtil.getNormalizedCoordinateBounds(),
                 GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE)
         }
-        private var px = floatArrayOf(0f, 0f)
 
         override fun configure(inputWidth: Int, inputHeight: Int): Size {
-            val step = maxOf(1f, minOf(inputWidth, inputHeight) / 720f)
-            px = floatArrayOf(step / inputWidth, step / inputHeight)
+            try {
+                deleteBuffers()
+                width = inputWidth
+                height = inputHeight
+                step = maxOf(1f, minOf(width, height) / 720f)
+                for (i in 0..1) {
+                    tex[i] = GlUtil.createTexture(width, height, false)
+                    fbo[i] = GlUtil.createFboForTexture(tex[i])
+                }
+            } catch (e: GlUtil.GlException) {
+                throw VideoFrameProcessingException(e)
+            }
             return Size(inputWidth, inputHeight)
+        }
+
+        private fun render(p: GlProgram, input: Int, name: String, x: Float, y: Float, target: Int) {
+            GlUtil.focusFramebufferUsingCurrentContext(target, width, height)
+            p.use()
+            p.setSamplerTexIdUniform("uTex", input, 0)
+            p.setFloatsUniform(name, floatArrayOf(x, y))
+            p.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         }
 
         override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
             try {
-                program.use()
-                program.setSamplerTexIdUniform("uTex", inputTexId, 0)
-                program.setFloatsUniform("uPx", px)
-                program.bindAttributesAndUniforms()
-                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                val output = IntArray(1)
+                GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, output, 0)
+                val dx = step * 1.3f / width
+                val dy = step * 1.3f / height
+                // Ikki marta silliqlash: naqshlar bir tekis rangga birlashadi
+                var input = inputTexId
+                repeat(2) {
+                    render(smooth, input, "uDir", dx, 0f, fbo[0])
+                    render(smooth, tex[0], "uDir", 0f, dy, fbo[1])
+                    input = tex[1]
+                }
+                render(draw, input, "uPx", step / width, step / height, output[0])
             } catch (e: GlUtil.GlException) {
                 throw VideoFrameProcessingException(e)
             }
         }
 
+        private fun deleteBuffers() {
+            for (i in 0..1) {
+                if (fbo[i] != 0) GlUtil.deleteFbo(fbo[i])
+                if (tex[i] != 0) GlUtil.deleteTexture(tex[i])
+                fbo[i] = 0
+                tex[i] = 0
+            }
+        }
+
         override fun release() {
             super.release()
-            program.delete()
+            deleteBuffers()
+            smooth.delete()
+            draw.delete()
         }
     }
 }
