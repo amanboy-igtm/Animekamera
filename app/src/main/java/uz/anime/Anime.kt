@@ -16,36 +16,92 @@ void main() { gl_Position = aFramePosition; vUv = aFramePosition.xy * 0.5 + 0.5;
 """
 
 private const val FRAGMENT = """
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 uniform sampler2D uTex;
 uniform vec2 uPx;
 varying vec2 vUv;
+
+vec3 tex(vec2 o) { return texture2D(uTex, vUv + o * uPx).rgb; }
 float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
-float at(float x, float y) { return lum(texture2D(uTex, vUv + vec2(x, y) * uPx).rgb); }
-void main() {
-  // 1. Mayda detallarni silliqlash (ranglari yaqin piksellar o'rtachasi)
-  vec3 c = texture2D(uTex, vUv).rgb;
-  vec3 sum = c; float w = 1.0;
-  for (int x = -2; x <= 2; x++) for (int y = -2; y <= 2; y++) {
-    vec3 s = texture2D(uTex, vUv + vec2(float(x), float(y)) * uPx * 2.0).rgb;
-    float k = max(0.0, 1.0 - distance(s, c) * 4.0);
-    sum += s * k; w += k;
+
+// Kuwahara: bir xilroq sohaning o'rtacha rangi ko'proq og'irlik oladi
+void quadrant(vec2 dir, inout vec3 total, inout float weight) {
+  vec3 m = vec3(0.0);
+  float sq = 0.0;
+  for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) {
+    vec3 c = tex(vec2(float(i), float(j)) * dir * 2.0);
+    m += c;
+    sq += lum(c) * lum(c);
   }
-  vec3 col = sum / w;
-  // 2. Keskin anime soyalari: 3 pog'onali yorug'lik
-  float l = lum(col);
-  float t = mix(0.28, 0.58, smoothstep(0.24, 0.28, l));
-  t = mix(t, 0.86, smoothstep(0.52, 0.56, l));
-  col = col * (t / max(l, 0.05));
-  col = mix(vec3(lum(col)), col, 1.35);
-  col = floor(col * 10.0 + 0.5) / 10.0;
-  // 3. Rang o'zgargan joylarga chiziq (Sobel)
-  float a = at(-1.,-1.), b = at(0.,-1.), d = at(1.,-1.), e = at(-1.,0.);
-  float f = at(1.,0.), g = at(-1.,1.), h = at(0.,1.), i = at(1.,1.);
-  float gx = d + 2.0*f + i - a - 2.0*e - g;
-  float gy = g + 2.0*h + i - a - 2.0*b - d;
-  float edge = smoothstep(0.22, 0.48, length(vec2(gx, gy)));
-  gl_FragColor = vec4(mix(clamp(col, 0.0, 1.0), vec3(0.08, 0.05, 0.1), edge), 1.0);
+  m /= 9.0;
+  float v = max(sq / 9.0 - lum(m) * lum(m), 0.0);
+  float w = pow(1.0 / (1.0 + v * 250.0), 4.0) + 0.0001;
+  total += m * w;
+  weight += w;
+}
+
+void main() {
+  // 1. Silliqlash
+  vec3 total = vec3(0.0);
+  float weight = 0.0;
+  quadrant(vec2(-1.0, -1.0), total, weight);
+  quadrant(vec2( 1.0, -1.0), total, weight);
+  quadrant(vec2(-1.0,  1.0), total, weight);
+  quadrant(vec2( 1.0,  1.0), total, weight);
+  vec3 col = total / weight;
+
+  // 2. DoG: tor va keng Gauss xiralashtirish farqi
+  float small = 0.0;
+  for (int x = -1; x <= 1; x++) for (int y = -1; y <= 1; y++) {
+    float k = (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0);
+    small += lum(tex(vec2(float(x), float(y)) * 1.2)) * k;
+  }
+  small /= 16.0;
+  float wide = 0.0;
+  for (int i = 0; i < 12; i++) {
+    float a = float(i) * 0.5236;
+    wide += lum(tex(vec2(cos(a), sin(a)) * 3.5));
+  }
+  wide /= 12.0;
+
+  // Atrofdagi mayda detallar zichligi va bloom
+  float busy = 0.0;
+  vec3 glow = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    float a = float(i) * 0.7854;
+    vec2 p = vec2(cos(a), sin(a)) * 11.0;
+    vec3 c = tex(p);
+    float l0 = lum(c);
+    float diff = abs(l0 - lum(tex(p + vec2(3.0, 0.0))))
+               + abs(l0 - lum(tex(p + vec2(0.0, 3.0))));
+    busy += smoothstep(0.08, 0.14, diff);
+    glow += c * smoothstep(0.68, 0.95, l0);
+  }
+
+  float diffG = wide - small;
+  float line = smoothstep(0.035, 0.075, diffG);
+  // 4 tagacha detal chiziladi, zich teksturada faqat juda kuchli chegara qoladi
+  float clutter = smoothstep(4.0, 6.0, busy);
+  line *= mix(1.0, smoothstep(0.10, 0.18, diffG), clutter);
+
+  // 3. 4 pog'onali cel-shading
+  float l = mix(lum(col), wide, 0.3);
+  float band = 0.22;
+  band = mix(band, 0.42, smoothstep(0.20, 0.25, l));
+  band = mix(band, 0.63, smoothstep(0.43, 0.48, l));
+  band = mix(band, 0.84, smoothstep(0.68, 0.73, l));
+  col *= clamp(band / max(lum(col), 0.08), 0.6, 1.7);
+  col = mix(vec3(lum(col)), col, 1.25);
+
+  // Yengil bloom (screen aralashtirish)
+  vec3 bloom = clamp(glow / 8.0 * 0.35, 0.0, 1.0);
+  col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * (1.0 - bloom);
+
+  gl_FragColor = vec4(mix(col, vec3(0.12, 0.08, 0.12), line * 0.85), 1.0);
 }
 """
 
@@ -58,7 +114,6 @@ class AnimeEffect : GlEffect {
         private var px = floatArrayOf(0f, 0f)
 
         override fun configure(inputWidth: Int, inputHeight: Int): Size {
-            // Chiziq qalinligi video o'lchamiga moslashadi
             val step = maxOf(1f, minOf(inputWidth, inputHeight) / 720f)
             px = floatArrayOf(step / inputWidth, step / inputHeight)
             return Size(inputWidth, inputHeight)
@@ -76,6 +131,9 @@ class AnimeEffect : GlEffect {
             }
         }
 
-        override fun release() { super.release(); program.delete() }
+        override fun release() {
+            super.release()
+            program.delete()
+        }
     }
 }
