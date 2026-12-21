@@ -49,13 +49,14 @@ class MainActivity : ComponentActivity() {
         fpsGroup = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
             gravity = Gravity.CENTER
-            listOf(12 to "12 FPS (Klassik)", 15 to "15 FPS (Silliq)", 18 to "18 FPS (Tez)").forEachIndexed { idx, (fps, label) ->
+            listOf(24 to "24 FPS (Anime)", 30 to "30 FPS (Silliq)").forEach { (fps, label) ->
                 addView(RadioButton(this@MainActivity).apply {
                     id = fps
                     text = label
+                    textSize = 16f
                     setTextColor(Color.WHITE)
-                    isChecked = (fps == 15)
-                    setPadding(12, 8, 24, 8)
+                    isChecked = (fps == 24)
+                    setPadding(16, 12, 32, 12)
                 })
             }
         }
@@ -91,7 +92,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun convertToAnime(inputUri: Uri) {
-        val targetFps = fpsGroup.checkedRadioButtonId.takeIf { it > 0 }?.toFloat() ?: 15f
+        val targetFps = fpsGroup.checkedRadioButtonId.takeIf { it > 0 }?.toFloat() ?: 24f
         val tempFile = File(cacheDir, "anime_temp_${System.currentTimeMillis()}.mp4")
 
         pickButton.isEnabled = false
