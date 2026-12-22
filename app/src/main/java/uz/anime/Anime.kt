@@ -61,12 +61,17 @@ void main() {
   quadrant(vec2( 1.0,  1.0), total, weight);
   vec3 col = total / weight;
 
-  float wide = 0.0;
+  // Soya chegaralaridagi mayda egri-bugri joylarni tekislash (yirik shakllarni saqlagan holda)
+  float wide = lum(col) * 2.0;
+  float wSum = 2.0;
   for (int i = 0; i < 12; i++) {
     float a = float(i) * 0.5236;
-    wide += lum(tex(vec2(cos(a), sin(a)) * 3.5));
+    vec2 dir = vec2(cos(a), sin(a));
+    wide += lum(tex(dir * 4.5)) * 1.2;
+    wide += lum(tex(dir * 9.0)) * 0.8;
+    wSum += 2.0;
   }
-  wide /= 12.0;
+  wide /= wSum;
 
   float busy = 0.0;
   vec3 glow = vec3(0.0);
@@ -95,14 +100,15 @@ void main() {
                * peak * (1.0 - clutter);
   float line = clamp(max(strong, medium * 0.92) * 1.15, 0.0, 1.0);
 
-  // Qat'iy 5 pog'onali Cel-shading
-  float l = mix(lum(col), wide, 0.3);
-  float band = 0.18 + 0.18 * floor(clamp(l, 0.0, 0.999) * 5.0);
+  // Qat'iy 3 pog'onali keskin Cel-shading (tekislangan soya chegarasi bilan)
+  float l = mix(lum(col), wide, 0.72);
+  float band = 0.22 + 0.33 * floor(clamp(l, 0.0, 0.999) * 3.0);
   float y = lum(col);
   vec3 chroma = (col - vec3(y)) * clamp(band / max(y, 0.08), 0.6, 1.7) * 1.25;
   chroma = floor(chroma * 12.0 + 0.5) / 12.0;
   col = vec3(band) + chroma;
 
+  // Chiroyli yorug'lik qo'shish (Bloom)
   vec3 bloom = clamp(glow / 8.0 * 0.35, 0.0, 1.0);
   col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * (1.0 - bloom);
 
