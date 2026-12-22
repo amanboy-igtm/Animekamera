@@ -1,7 +1,11 @@
 package uz.anime
 
 import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -18,21 +22,26 @@ import java.io.File
 
 class MainActivity : ComponentActivity() {
     private lateinit var statusText: TextView
-    private lateinit var pickButton: Button
+    private lateinit var pickVideoButton: Button
+    private lateinit var pickImageButton: Button
     private lateinit var fpsGroup: RadioGroup
     private var transformer: Transformer? = null
     private val handler = Handler(Looper.getMainLooper())
     private val progressHolder = ProgressHolder()
 
     private val pickVideo = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) convertToAnime(uri)
+        if (uri != null) convertVideoToAnime(uri)
+    }
+
+    private val pickImage = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) convertImageToAnime(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val title = TextView(this).apply {
-            text = "Anime Video Konverter"
+            text = "Anime Konverter"
             textSize = 24f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -40,7 +49,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val fpsLabel = TextView(this).apply {
-            text = "Kadr tezligini tanlang (FPS):"
+            text = "Video kadr tezligi (FPS):"
             textSize = 16f
             setTextColor(Color.LTGRAY)
             setPadding(0, 0, 0, 16)
@@ -61,15 +70,22 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        pickButton = Button(this).apply {
+        pickVideoButton = Button(this).apply {
             text = "Galereyadan video tanlash"
             textSize = 18f
             setPadding(48, 32, 48, 32)
             setOnClickListener { pickVideo.launch("video/*") }
         }
 
+        pickImageButton = Button(this).apply {
+            text = "Galereyadan rasm tanlash"
+            textSize = 18f
+            setPadding(48, 32, 48, 32)
+            setOnClickListener { pickImage.launch("image/*") }
+        }
+
         statusText = TextView(this).apply {
-            text = "Tayyor. Galereyadan istalgan videoni tanlang."
+            text = "Tayyor. Galereyadan video yoki rasm tanlang."
             textSize = 16f
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -84,18 +100,103 @@ class MainActivity : ComponentActivity() {
             addView(title)
             addView(fpsLabel)
             addView(fpsGroup)
-            addView(Space(this@MainActivity).apply { minimumHeight = 48 })
-            addView(pickButton)
+            addView(Space(this@MainActivity).apply { minimumHeight = 40 })
+            addView(pickVideoButton)
+            addView(Space(this@MainActivity).apply { minimumHeight = 24 })
+            addView(pickImageButton)
             addView(statusText)
         }
         setContentView(root)
     }
 
-    private fun convertToAnime(inputUri: Uri) {
+    private fun setButtonsEnabled(enabled: Boolean) {
+        pickVideoButton.isEnabled = enabled
+        pickImageButton.isEnabled = enabled
+    }
+
+    private fun convertImageToAnime(inputUri: Uri) {
+        setButtonsEnabled(false)
+        statusText.text = "Rasm anime uslubiga o‘tkazilmoqda..."
+
+        Thread {
+            try {
+                val rawBitmap = contentResolver.openInputStream(inputUri)?.use {
+                    BitmapFactory.decodeStream(it)
+                } ?: throw IllegalStateException("Rasmni ochib bo‘lmadi")
+
+                val rotatedBitmap = fixOrientation(inputUri, rawBitmap)
+                val scaledBitmap = limitSize(rotatedBitmap, 2048)
+                val animeBitmap = AnimeEffect.processImage(scaledBitmap)
+
+                val saved = saveImageToGallery(animeBitmap)
+
+                if (rotatedBitmap !== rawBitmap) rawBitmap.recycle()
+                if (scaledBitmap !== rotatedBitmap) rotatedBitmap.recycle()
+                animeBitmap.recycle()
+
+                runOnUiThread {
+                    setButtonsEnabled(true)
+                    if (saved) {
+                        statusText.text = "✅ Tayyor! Rasm galereyaga saqlandi:\nPictures / AnimeKamera"
+                        Toast.makeText(this, "Rasm saqlandi!", Toast.LENGTH_LONG).show()
+                    } else {
+                        statusText.text = "Rasmni saqlashda xatolik."
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    setButtonsEnabled(true)
+                    statusText.text = "Xatolik yuz berdi: ${e.message}"
+                }
+            }
+        }.start()
+    }
+
+    private fun fixOrientation(uri: Uri, bitmap: Bitmap): Bitmap {
+        val orientation = contentResolver.openInputStream(uri)?.use {
+            ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        } ?: ExifInterface.ORIENTATION_NORMAL
+
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> return bitmap
+        }
+        val matrix = Matrix().apply { postRotate(degrees) }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
+    private fun limitSize(bitmap: Bitmap, maxDim: Int): Bitmap {
+        val maxSide = maxOf(bitmap.width, bitmap.height)
+        if (maxSide <= maxDim) return bitmap
+        val ratio = maxDim.toFloat() / maxSide
+        return Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * ratio).toInt(),
+            (bitmap.height * ratio).toInt(),
+            true
+        )
+    }
+
+    private fun saveImageToGallery(bitmap: Bitmap): Boolean {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "anime_${System.currentTimeMillis()}.jpg")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/AnimeKamera")
+        }
+        val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return false
+        contentResolver.openOutputStream(uri)?.use { out ->
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+        }
+        return true
+    }
+
+    private fun convertVideoToAnime(inputUri: Uri) {
         val targetFps = fpsGroup.checkedRadioButtonId.takeIf { it > 0 }?.toFloat() ?: 24f
         val tempFile = File(cacheDir, "anime_temp_${System.currentTimeMillis()}.mp4")
 
-        pickButton.isEnabled = false
+        setButtonsEnabled(false)
         statusText.text = "Tayyorlanmoqda (0%)..."
 
         val effects = listOf(
@@ -110,14 +211,14 @@ class MainActivity : ComponentActivity() {
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     handler.removeCallbacksAndMessages(null)
-                    saveToGallery(tempFile)
-                    pickButton.isEnabled = true
+                    saveVideoToGallery(tempFile)
+                    setButtonsEnabled(true)
                 }
 
                 override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
                     handler.removeCallbacksAndMessages(null)
                     tempFile.delete()
-                    pickButton.isEnabled = true
+                    setButtonsEnabled(true)
                     statusText.text = "Xatolik yuz berdi: ${exportException.message}"
                 }
             })
@@ -134,12 +235,12 @@ class MainActivity : ComponentActivity() {
                 if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
                     statusText.text = "Anime uslubiga o‘tkazilmoqda: ${progressHolder.progress}%\nIltimos, ilovadan chiqmang..."
                 }
-                if (!pickButton.isEnabled) handler.postDelayed(this, 500)
+                if (!pickVideoButton.isEnabled) handler.postDelayed(this, 500)
             }
         }, 500)
     }
 
-    private fun saveToGallery(tempFile: File) {
+    private fun saveVideoToGallery(tempFile: File) {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, "anime_${System.currentTimeMillis()}.mp4")
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
@@ -152,15 +253,4 @@ class MainActivity : ComponentActivity() {
             }
             tempFile.delete()
             statusText.text = "✅ Tayyor! Video galereyaga saqlandi:\nMovies / AnimeKamera"
-            Toast.makeText(this, "Video saqlandi!", Toast.LENGTH_LONG).show()
-        } else {
-            statusText.text = "Faylni saqlashda xatolik."
-        }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        handler.removeCallbacksAndMessages(null)
-        transformer?.cancel()
-    }
-}
+            
