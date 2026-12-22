@@ -113,8 +113,7 @@ class MainActivity : ComponentActivity() {
         pickVideoButton.isEnabled = enabled
         pickImageButton.isEnabled = enabled
     }
-
-    private fun convertImageToAnime(inputUri: Uri) {
+        private fun convertImageToAnime(inputUri: Uri) {
         setButtonsEnabled(false)
         statusText.text = "Rasm anime uslubiga o‘tkazilmoqda..."
 
@@ -137,7 +136,7 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     setButtonsEnabled(true)
                     if (saved) {
-                        statusText.text = "✅ Tayyor! Rasm galereyaga saqlandi:\nPictures / AnimeKamera"
+                        statusText.text = "Tayyor! Rasm galereyaga saqlandi: Pictures / AnimeKamera"
                         Toast.makeText(this, "Rasm saqlandi!", Toast.LENGTH_LONG).show()
                     } else {
                         statusText.text = "Rasmni saqlashda xatolik."
@@ -233,7 +232,7 @@ class MainActivity : ComponentActivity() {
             override fun run() {
                 val state = transformer?.getProgress(progressHolder)
                 if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
-                    statusText.text = "Anime uslubiga o‘tkazilmoqda: ${progressHolder.progress}%\nIltimos, ilovadan chiqmang..."
+                    statusText.text = "Anime uslubiga o‘tkazilmoqda: ${progressHolder.progress}%"
                 }
                 if (!pickVideoButton.isEnabled) handler.postDelayed(this, 500)
             }
@@ -252,5 +251,16 @@ class MainActivity : ComponentActivity() {
                 tempFile.inputStream().use { input -> input.copyTo(out) }
             }
             tempFile.delete()
-            statusText.text = "✅ Tayyor! Video galereyaga saqlandi:\nMovies / AnimeKamera"
-            
+            statusText.text = "Tayyor! Video galereyaga saqlandi: Movies / AnimeKamera"
+            Toast.makeText(this, "Video saqlandi!", Toast.LENGTH_LONG).show()
+        } else {
+            statusText.text = "Faylni saqlashda xatolik."
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacksAndMessages(null)
+        transformer?.cancel()
+    }
+}
