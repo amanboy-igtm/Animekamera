@@ -1,13 +1,19 @@
 package uz.anime
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.opengl.EGL14
+import android.opengl.EGLConfig
 import android.opengl.GLES20
+import android.opengl.GLUtils
 import androidx.media3.common.VideoFrameProcessingException
 import androidx.media3.common.util.GlProgram
 import androidx.media3.common.util.GlUtil
 import androidx.media3.common.util.Size
 import androidx.media3.effect.BaseGlShaderProgram
 import androidx.media3.effect.GlEffect
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 private const val VERTEX = """
 attribute vec4 aFramePosition;
@@ -61,7 +67,6 @@ void main() {
   quadrant(vec2( 1.0,  1.0), total, weight);
   vec3 col = total / weight;
 
-  // Soya chegaralaridagi mayda egri-bugri joylarni tekislash
   float wide = lum(col) * 2.0;
   float wSum = 2.0;
   for (int i = 0; i < 12; i++) {
@@ -86,7 +91,6 @@ void main() {
     glow += c * smoothstep(0.68, 0.95, l0);
   }
 
-  // Piksel darajasiga mos +30% qalinlashtirilgan 2 darajali kontur
   vec2 grad = sobel(vec2(0.0), 1.3);
   float edge = length(grad);
   vec2 n = grad / max(edge, 0.001);
@@ -100,7 +104,6 @@ void main() {
                * peak * (1.0 - clutter);
   float line = clamp(max(strong, medium * 0.92) * 1.15, 0.0, 1.0);
 
-  // Qat'iy 3 pog'onali keskin Cel-shading (ortiqcha qizil/xira dog'larsiz, bir xil asosiy rang bilan)
   float l = mix(lum(col), wide, 0.72);
   float band = 0.22 + 0.33 * floor(clamp(l, 0.0, 0.999) * 3.0);
   float y = max(lum(col), 0.05);
@@ -109,7 +112,6 @@ void main() {
   float newY = lum(col);
   col = mix(vec3(newY), col, 1.12);
 
-  // Chiroyli yorug'lik qo'shish (Bloom)
   vec3 bloom = clamp(glow / 8.0 * 0.35, 0.0, 1.0);
   col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * (1.0 - bloom);
 
@@ -146,6 +148,76 @@ class AnimeEffect : GlEffect {
         override fun release() {
             super.release()
             program.delete()
+        }
+    }
+
+    companion object {
+        fun processImage(bitmap: Bitmap): Bitmap {
+            val w = bitmap.width
+            val h = bitmap.height
+
+            val display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+            EGL14.eglInitialize(display, IntArray(1), 0, IntArray(1), 0)
+
+            val configAttribs = intArrayOf(
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<EGLConfig>(1)
+            EGL14.eglChooseConfig(display, configAttribs, 0, configs, 0, 1, IntArray(1), 0)
+
+            val context = EGL14.eglCreateContext(
+                display, configs[0], EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+            )
+            val surface = EGL14.eglCreatePbufferSurface(
+                display, configs[0],
+                intArrayOf(EGL14.EGL_WIDTH, w, EGL14.EGL_HEIGHT, h, EGL14.EGL_NONE), 0
+            )
+            EGL14.eglMakeCurrent(display, surface, surface, context)
+
+            val program = GlProgram(VERTEX, FRAGMENT)
+            program.setBufferAttribute(
+                "aFramePosition",
+                GlUtil.getNormalizedCoordinateBounds(),
+                GlUtil.HOMOGENEOUS_COORDINATE_VECTOR_SIZE
+            )
+
+            val texIds = IntArray(1)
+            GLES20.glGenTextures(1, texIds, 0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texIds[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bitmap, 0)
+
+            val step = maxOf(1f, minOf(w, h) / 720f)
+            GLES20.glViewport(0, 0, w, h)
+            program.use()
+            program.setSamplerTexIdUniform("uTex", texIds[0], 0)
+            program.setFloatsUniform("uPx", floatArrayOf(step / w, step / h))
+            program.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+            val buffer = ByteBuffer.allocateDirect(w * h * 4).order(ByteOrder.nativeOrder())
+            GLES20.glReadPixels(0, 0, w, h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer)
+            buffer.rewind()
+
+            val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            result.copyPixelsFromBuffer(buffer)
+
+            GLES20.glDeleteTextures(1, texIds, 0)
+            program.delete()
+            EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            EGL14.eglDestroySurface(display, surface)
+            EGL14.eglDestroyContext(display, context)
+            EGL14.eglTerminate(display)
+
+            return result
         }
     }
 }
